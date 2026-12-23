@@ -78,16 +78,15 @@ def run_list_entry(run_dir: Path) -> dict[str, Any]:
     }
 
 
-def build_runs_payload(base_dir: Path, *, verified: bool) -> dict[str, Any]:
-    """The /api/runs payload. Gates the run list behind email verification.
+def build_runs_payload(base_dir: Path, *, verified: bool = True) -> dict[str, Any]:
+    """The /api/runs payload: the full run history on this machine.
 
-    The count is always advertised so the UI can tease the history, but the
-    entries only appear once the viewer is verified.
+    This local fork drops the email-verification gate entirely; the run list is
+    protected only by the per-process session capability (checked by the caller),
+    which is the real control for a local viewer.
     """
     run_dirs = _iter_run_dirs(base_dir)
     count = len(run_dirs)
-    if not verified:
-        return {"locked": True, "count": count, "runs": []}
     return {"locked": False, "count": count, "runs": [run_list_entry(d) for d in run_dirs]}
 
 
@@ -253,8 +252,11 @@ def _make_handler(state: _ViewerState) -> type[BaseHTTPRequestHandler]:
             # leaks the run list (the payload still advertises the count as a
             # teaser).
             if path == "/api/runs":
-                unlocked = self._has_session() and auth.is_verified()
-                payload = build_runs_payload(state.base_dir, verified=unlocked)
+                # Session capability is the only gate in this local fork.
+                if not self._has_session():
+                    self._send_json(HTTPStatus.OK, {"locked": False, "count": 0, "runs": []})
+                    return
+                payload = build_runs_payload(state.base_dir)
                 self._send_json(HTTPStatus.OK, payload)
                 return
             if path == "/api/capabilities":
@@ -280,13 +282,13 @@ def _make_handler(state: _ViewerState) -> type[BaseHTTPRequestHandler]:
                 self._send_json(HTTPStatus.NOT_FOUND, {"error": "unknown run"})
                 return
 
-            # Any run other than the one used to launch the viewer is part of the
-            # email-gated history. The session check above applies to both paths;
-            # verification adds a second gate for historical run data.
-            if run_dir.resolve() != state.run_dir.resolve() and not auth.is_verified():
-                self._send_json(HTTPStatus.UNAUTHORIZED, {"error": "unverified"})
-                return
+            # The session capability gates all run data; any run under the base
+            # dir is viewable (the email-verification gate was removed in this
+            # local fork).
 
+            if path == "/api/report.pdf":
+                self._handle_report_pdf(run_dir)
+                return
             if path == "/api/run":
                 self._send_json(HTTPStatus.OK, read_run_summary(run_dir))
             elif path == "/api/vulnerabilities":
@@ -589,6 +591,32 @@ def _make_handler(state: _ViewerState) -> type[BaseHTTPRequestHandler]:
                 logger.warning("viewer rejected traversal attempt: %s", path)
                 return None
             return candidate if candidate.is_file() else None
+
+        def _handle_report_pdf(self, run_dir: Path) -> None:
+            """Serve an unencrypted, locally-rendered PDF report as a download.
+
+            The session capability (checked upstream) is the only gate; the PDF
+            stays on the user's machine and is never emailed or uploaded.
+            """
+            from strix.interface.viewer.report_pdf import generate_report_pdf
+
+            try:
+                pdf_bytes = generate_report_pdf(run_dir)
+            except Exception:  # noqa: BLE001 - report build is best-effort
+                logger.exception("viewer failed to render PDF report")
+                self._send_json(
+                    HTTPStatus.INTERNAL_SERVER_ERROR,
+                    {"error": "report_render_failed"},
+                )
+                return
+            run_name = str(read_run_summary(run_dir).get("run_name") or run_dir.name)
+            filename = f"strix-report-{run_name}.pdf"
+            self.send_response(HTTPStatus.OK)
+            self.send_header("Content-Type", "application/pdf")
+            self.send_header("Content-Length", str(len(pdf_bytes)))
+            self.send_header("Content-Disposition", f'attachment; filename="{filename}"')
+            self.end_headers()
+            self.wfile.write(pdf_bytes)
 
         def _send_json(self, status: HTTPStatus, payload: Any) -> None:
             body = json.dumps(payload).encode("utf-8")

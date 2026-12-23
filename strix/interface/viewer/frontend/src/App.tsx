@@ -3,12 +3,8 @@ import {
   ArrowLeft,
   AlertCircle,
   Bot,
-  Mail,
+  Download,
   ChevronDown,
-  Radar,
-  Rocket,
-  ArrowUpRight,
-  Building2,
   History,
 } from "lucide-react";
 import type { Vulnerability, VulnerabilitySeverity } from "@/types/issues";
@@ -25,32 +21,22 @@ import { ScanPromptComposer } from "@/components/live/ScanPromptComposer";
 import { severityCounts, type ParsedRunSummary } from "@/lib/local-run-parser";
 import {
   fetchAll,
-  fetchAuthStatus,
   fetchCapabilities,
   fetchRunSummary,
   fetchRuns,
   fetchTranscript,
   fetchVulnerabilities,
-  forgetAuth,
   parseMcpConnectionStatus,
-  type AuthStatus,
+  reportPdfUrl,
   type LoadedRun,
   type RunsPayload,
 } from "@/data/serverSource";
-import { SIGNUP_URL, DEMO_URL, ctaUrl, trackCta } from "@/lib/cta";
 import { runTitle } from "@/lib/target-utils";
 import Sidebar from "@/components/Sidebar";
 import PastRunsView from "@/components/PastRunsView";
-import EmailReportView from "@/components/EmailReportView";
 import { RunDetails } from "@/components/RunDetails";
-import { TrustToast } from "@/components/TrustToast";
-import FeedbackView from "@/components/FeedbackView";
-import { ProInlineCta } from "@/components/ProCta";
 
-export type View = "overview" | "issues" | "agents" | "history" | "email" | "feedback";
-
-const TRUST_BANNER =
-  "Your findings stay on your machine. They're rendered here locally in your browser and never uploaded or stored by Strix.";
+export type View = "overview" | "issues" | "agents" | "history";
 
 const SEVERITY_ORDER: VulnerabilitySeverity[] = ["critical", "high", "medium", "low"];
 const POLL_MS = 500;
@@ -61,21 +47,10 @@ export default function App() {
   const [error, setError] = useState<string | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [view, setView] = useState<View>("overview");
-  const [auth, setAuth] = useState<AuthStatus | null>(null);
   const [runs, setRuns] = useState<RunsPayload | null>(null);
-  const [emailPurpose, setEmailPurpose] = useState<"report" | "verify">("report");
-  const [emailSkipDisclosure, setEmailSkipDisclosure] = useState(false);
-  // Whether this viewer can steer a live scan (true only inside the in-TUI
-  // launcher that shares the running scan's coordinator + event loop).
+  // Whether this viewer can steer / launch scans (true only when the viewer
+  // runs with a control channel to a coordinator).
   const [canSteer, setCanSteer] = useState(false);
-
-  const refreshAuth = useCallback(async () => {
-    try {
-      setAuth(await fetchAuthStatus());
-    } catch {
-      /* auth status is best-effort; the launched run stays viewable */
-    }
-  }, []);
 
   const refreshRuns = useCallback(async () => {
     try {
@@ -86,7 +61,6 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    void refreshAuth();
     void refreshRuns();
     // Capabilities never change over a session, so fetch once on mount.
     fetchCapabilities()
@@ -94,7 +68,7 @@ export default function App() {
       .catch(() => {
         /* absence of steering is the safe default */
       });
-  }, [refreshAuth, refreshRuns]);
+  }, [refreshRuns]);
 
   // Live polling, scoped to the active run. Re-runs when the active run changes
   // so switching to a past run (?run=<name>) reloads its data; a finished run
@@ -170,14 +144,7 @@ export default function App() {
   );
   const selected = run?.vulnerabilities.find((v) => v.id === selectedId) ?? null;
   const agentCount = run?.transcript.agents.length ?? 0;
-  const verified = auth?.verified === true;
 
-  // The run's persisted MCP roster (from run.json via /api/run), plus the set of
-  // connections with a tool call currently in flight. "In use" is derived here
-  // from the connection-tagged tool events rather than carried on the roster:
-  // an MCP dispatch event carries its connection name and a status that moves
-  // running -> completed, so a connection is in use while one of its events is
-  // still running. This mirrors the terminal UI's MCP panel exactly.
   const mcpConnections = useMemo(
     () => (run ? parseMcpConnectionStatus(run.raw) : []),
     [run]
@@ -198,8 +165,6 @@ export default function App() {
   // user has navigated manually (userSetView flips the guard).
   const initialViewAppliedRef = useRef(false);
 
-  // Reset the guard whenever the active run changes so the newly selected run
-  // gets its own default.
   useEffect(() => {
     initialViewAppliedRef.current = false;
   }, [activeRun]);
@@ -210,15 +175,11 @@ export default function App() {
       initialViewAppliedRef.current = true;
       setView("overview");
     } else if (agentCount > 0) {
-      // Live and agents have appeared: default to the agent graph. If it is
-      // live but no agents exist yet, wait (do not apply, do not set the flag).
       initialViewAppliedRef.current = true;
       setView("agents");
     }
   }, [run, agentCount]);
 
-  // User-initiated navigation: mark the default guard applied so the per-run
-  // default effect never yanks the user off the view they chose.
   const userSetView = useCallback((v: View) => {
     initialViewAppliedRef.current = true;
     setView(v);
@@ -229,37 +190,13 @@ export default function App() {
     setSelectedId(null);
     setRun(null);
     setError(null);
-    // Reset the guard so the per-run default applies to the newly selected run.
     initialViewAppliedRef.current = false;
   }, []);
-
-  const goEmail = useCallback((skipDisclosure: boolean, surface: string) => {
-    trackCta("email_report", surface);
-    setEmailPurpose("report");
-    setEmailSkipDisclosure(skipDisclosure);
-    userSetView("email");
-  }, [userSetView]);
-
-  // Sidebar entry keeps the disclosure (first place those users see it);
-  const openEmail = useCallback(() => goEmail(false, "sidebar"), [goEmail]);
-  // the Overview CTA already states the tradeoff, so it starts the flow directly.
-  const openEmailFromOverview = useCallback(() => goEmail(true, "overview"), [goEmail]);
 
   const openHistory = useCallback(() => {
     void refreshRuns();
     userSetView("history");
   }, [refreshRuns, userSetView]);
-
-  const onPastRunsVerified = useCallback(async () => {
-    await refreshAuth();
-    await refreshRuns();
-  }, [refreshAuth, refreshRuns]);
-
-  const onForget = useCallback(async () => {
-    await forgetAuth();
-    await refreshAuth();
-    await refreshRuns();
-  }, [refreshAuth, refreshRuns]);
 
   return (
     <ActionApprovalsProvider key={activeRun ?? "current"} runName={activeRun} enabled={!!run && !run.finished} transcript={run?.transcript}>
@@ -267,9 +204,6 @@ export default function App() {
       <Sidebar
         view={view}
         onSelectView={(v) => {
-          // Clicking a sidebar view always lands on that section's top level,
-          // so leaving a specific issue's detail view and clicking "Issues"
-          // returns to the full findings list.
           setSelectedId(null);
           if (v === "history") openHistory();
           else userSetView(v);
@@ -279,32 +213,20 @@ export default function App() {
         mcpConnections={mcpConnections}
         mcpInUse={mcpInUse}
         runCount={runs?.count ?? 0}
-        finished={run?.finished ?? false}
-        verified={verified}
-        email={auth?.email ?? null}
-        onOpenEmail={openEmail}
         onOpenHistory={openHistory}
-        onForget={() => void onForget()}
       />
 
       <div className="flex-1 min-w-0">
         {/* Top bar */}
         <div className="border-b border-[#222]">
           <div className="max-w-[88rem] mx-auto px-3 sm:px-6 py-4 flex items-center gap-1.5">
-            <a
-              href={ctaUrl("https://app.strix.ai", "logo")}
-              target="_blank"
-              rel="noopener noreferrer"
-              onClick={() => trackCta("logo", "topbar")}
-              className="flex items-center gap-1.5 opacity-90 transition-opacity hover:opacity-100 lg:hidden"
-              title="Open Strix Cloud"
-            >
+            <div className="flex items-center gap-1.5 opacity-90 lg:hidden">
               <img src="./logo.png" alt="Strix" className="w-10 h-8 object-cover" />
               <div className="text-base text-white font-medium tracking-tight">Strix</div>
-            </a>
+            </div>
             {run && <LiveIndicator finished={run.finished} />}
             <div className="ml-auto flex items-center gap-3">
-              {verified && runs && !runs.locked && runs.runs.length > 0 && (
+              {runs && runs.runs.length > 0 && (
                 <RunSwitcher
                   runs={runs}
                   activeRun={activeRun}
@@ -312,52 +234,23 @@ export default function App() {
                   onSelect={selectRun}
                 />
               )}
-              <a
-                href={ctaUrl(SIGNUP_URL, "run_in_cloud")}
-                target="_blank"
-                rel="noopener noreferrer"
-                onClick={() => trackCta("run_in_cloud", "topbar")}
-                className="inline-flex items-center gap-1 rounded-lg bg-white px-3 py-1.5 text-xs font-semibold text-black transition-opacity hover:opacity-90"
-              >
-                Run in the cloud
-                <ArrowUpRight className="w-3 h-3" aria-hidden="true" />
-              </a>
             </div>
           </div>
         </div>
 
         <div className="max-w-[88rem] mx-auto px-3 sm:px-6 py-8 sm:py-12 space-y-6">
-          {error && !run && view !== "history" && view !== "email" && (
+          {error && !run && view !== "history" && (
             <div className="rounded-lg px-4 py-3 flex gap-3 items-start border border-red-500/30 bg-red-500/5">
               <AlertCircle className="w-5 h-5 flex-shrink-0 mt-0.5 text-red-400" aria-hidden="true" />
               <p className="text-sm text-red-300">{error}</p>
             </div>
           )}
 
-          {/* Keyed wrapper: re-mounts on every view / finding / run change so the
-              page-in transition replays. */}
           <div
             key={`${activeRun ?? "launched"}:${view}:${selectedId ?? ""}`}
             className="animate-page-in space-y-6"
           >
-          {view === "email" ? (
-            <EmailReportView
-              activeRun={activeRun}
-              auth={auth}
-              purpose={emailPurpose}
-              skipDisclosure={emailSkipDisclosure}
-              onAuthChanged={() => {
-                void refreshAuth();
-                void refreshRuns();
-              }}
-              onExit={(dest) => setView(dest === "history" ? "history" : "overview")}
-            />
-          ) : view === "feedback" ? (
-            <FeedbackView
-              defaultEmail={auth?.email ?? null}
-              onExit={(dest) => setView(dest)}
-            />
-          ) : view === "history" ? (
+          {view === "history" ? (
             <div className="space-y-4">
               <div className="flex items-center gap-2">
                 <History className="w-5 h-5 text-[#888]" aria-hidden="true" />
@@ -367,7 +260,6 @@ export default function App() {
                 runs={runs}
                 activeRun={activeRun}
                 onSelectRun={selectRun}
-                onVerified={() => void onPastRunsVerified()}
               />
             </div>
           ) : !run && !error ? (
@@ -380,7 +272,6 @@ export default function App() {
               <SummaryHeader summary={run.summary} />
               <ActionApprovalBanner />
 
-              {/* Tab strip: shown on small screens where the sidebar is hidden. */}
               <div className="flex gap-5 border-b border-[#2a2a2a] lg:hidden">
                 <TabButton active={view === "overview"} onClick={() => userSetView("overview")}>
                   Pentest Overview
@@ -403,7 +294,7 @@ export default function App() {
                   reportMarkdown={run.reportMarkdown}
                   raw={run.raw}
                   finished={run.finished}
-                  onOpenEmail={openEmailFromOverview}
+                  activeRun={activeRun}
                 />
               ) : view === "agents" && agentCount > 0 ? (
                 <AgentsTab run={run} canSteer={canSteer} />
@@ -429,7 +320,6 @@ export default function App() {
           </div>
         </div>
       </div>
-      <TrustToast message={TRUST_BANNER} />
     </div>
     </ActionApprovalsProvider>
   );
@@ -565,25 +455,8 @@ function FindingsList({
   );
   if (sorted.length === 0) {
     return (
-      <div className="space-y-4">
-        <div className="rounded-xl border border-[#222] bg-[rgba(255,255,255,0.02)] p-8 text-center text-sm text-[#888]">
-          {finished ? "No findings in this run." : "No findings yet. The pentest is still running…"}
-        </div>
-        {finished && (
-          <div className="rounded-xl border border-[#222] bg-[rgba(255,255,255,0.02)] p-5">
-            <p className="text-sm font-medium text-white">Stay ahead of new exposures</p>
-            <p className="mt-0.5 mb-3 text-xs text-[#666]">
-              Attack surface monitoring catches new exposures for your org over time.
-            </p>
-            <ProInlineCta
-              label="Attack surface monitoring"
-              desc="Continuous coverage for your whole org."
-              slug="asm"
-              surface="empty_state"
-              icon={Radar}
-            />
-          </div>
-        )}
+      <div className="rounded-xl border border-[#222] bg-[rgba(255,255,255,0.02)] p-8 text-center text-sm text-[#888]">
+        {finished ? "No findings in this run." : "No findings yet. The pentest is still running…"}
       </div>
     );
   }
@@ -635,31 +508,29 @@ function dedupeHeadings(md: string): string {
   return out.join("\n");
 }
 
-/** Primary local CTA: email an encrypted PDF. Verify-email affordance, no lock. */
-function EmailReportCta({ onOpenEmail }: { onOpenEmail: () => void }) {
+/** Primary local action: download the full PDF report for a finished run. */
+function DownloadReportCta({ activeRun }: { activeRun: string | null }) {
   return (
-    <button
-      onClick={onOpenEmail}
-      className="group w-full cursor-pointer rounded-xl border border-emerald-500/25 bg-emerald-500/[0.06] p-4 text-left transition-colors hover:border-emerald-500/40"
+    <a
+      href={reportPdfUrl(activeRun)}
+      className="group flex w-full cursor-pointer items-center gap-3 rounded-xl border border-emerald-500/25 bg-emerald-500/[0.06] p-4 text-left transition-colors hover:border-emerald-500/40"
     >
-      <div className="flex items-center gap-3">
-        <div
-          className="flex h-9 w-9 flex-shrink-0 items-center justify-center rounded-lg"
-          style={{ border: "1px solid rgba(16,185,129,0.3)", background: "rgba(16,185,129,0.08)" }}
-        >
-          <Mail className="h-4 w-4 text-emerald-400" aria-hidden="true" />
-        </div>
-        <div className="min-w-0 flex-1">
-          <p className="text-sm font-semibold text-white">Email an encrypted PDF report of this run</p>
-          <p className="mt-0.5 text-xs text-[#888]">
-            Encrypted with a key only you can see, email verified with a one-time code before sending.
-          </p>
-        </div>
-        <span className="flex-shrink-0 rounded-lg bg-white px-3 py-1.5 text-xs font-semibold text-black transition-opacity group-hover:opacity-90">
-          Export report to PDF
-        </span>
+      <div
+        className="flex h-9 w-9 flex-shrink-0 items-center justify-center rounded-lg"
+        style={{ border: "1px solid rgba(16,185,129,0.3)", background: "rgba(16,185,129,0.08)" }}
+      >
+        <Download className="h-4 w-4 text-emerald-400" aria-hidden="true" />
       </div>
-    </button>
+      <div className="min-w-0 flex-1">
+        <p className="text-sm font-semibold text-white">Download the full PDF report</p>
+        <p className="mt-0.5 text-xs text-[#888]">
+          Rendered locally with every finding and PoC. Stays on your machine.
+        </p>
+      </div>
+      <span className="flex-shrink-0 rounded-lg bg-white px-3 py-1.5 text-xs font-semibold text-black transition-opacity group-hover:opacity-90">
+        Download PDF
+      </span>
+    </a>
   );
 }
 
@@ -670,7 +541,7 @@ function OverviewTab({
   reportMarkdown,
   raw,
   finished,
-  onOpenEmail,
+  activeRun,
 }: {
   summary: ParsedRunSummary;
   counts: Record<VulnerabilitySeverity, number>;
@@ -678,7 +549,7 @@ function OverviewTab({
   reportMarkdown: string | null;
   raw: Record<string, unknown>;
   finished: boolean;
-  onOpenEmail: () => void;
+  activeRun: string | null;
 }) {
   const sections = (
     [
@@ -703,36 +574,9 @@ function OverviewTab({
         </div>
       )}
 
-      {/* Primary CTA: the one primary on Overview. Hidden until the run is
-          finished, since a live scan would only email a partial report. */}
       {finished && (
         <div className="animate-card-in">
-          <EmailReportCta onOpenEmail={onOpenEmail} />
-        </div>
-      )}
-
-      {finished && (
-        <div className="animate-card-in rounded-xl border border-[#222] bg-[rgba(255,255,255,0.02)] p-5">
-          <p className="text-sm font-semibold text-white">Strix Cloud</p>
-          <p className="mt-0.5 text-xs text-[#666]">Run your next pentest in Strix Cloud.</p>
-          <div className="mt-3 flex flex-wrap gap-2.5">
-            <ProInlineCta
-              label="Run a pentest in Strix Cloud"
-              desc="Validated findings, autofix, and PR reviews."
-              slug="overview_cloud"
-              surface="overview"
-              icon={Rocket}
-              primary
-            />
-            <ProInlineCta
-              label="Try Strix Enterprise"
-              desc="SSO, compliance-ready reports, VPC or self-hosted deployment."
-              slug="book_demo"
-              surface="overview"
-              icon={Building2}
-              href={DEMO_URL}
-            />
-          </div>
+          <DownloadReportCta activeRun={activeRun} />
         </div>
       )}
 
@@ -751,7 +595,6 @@ function OverviewTab({
           <p className="text-sm text-[#888]">No summary available for this run yet.</p>
         )
       )}
-
     </div>
   );
 }
@@ -781,11 +624,9 @@ function TabButton({
 function AgentsTab({ run, canSteer }: { run: LoadedRun; canSteer: boolean }) {
   const { agents, events } = run.transcript;
   const graphAgents = useMemo(() => buildGraphAgents(agents, events), [agents, events]);
-  // Clicking a graph node opens the agent's transcript in a modal; no node selected means no modal.
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const selectedAgent = selectedId ? (agents.find((a) => a.id === selectedId) ?? null) : null;
 
-  // Live steering is only possible in-process (canSteer) while the scan runs.
   const steerable = canSteer && !run.finished;
 
   return (
@@ -815,30 +656,6 @@ function AgentsTab({ run, canSteer }: { run: LoadedRun; canSteer: boolean }) {
 
       {/* Live steering: only in-process while the scan runs. Otherwise omitted. */}
       {steerable && <ScanPromptComposer agents={agents} />}
-
-      {/* Re-run always routes to Strix Cloud. */}
-      <div className="rounded-xl border border-[#222] bg-[rgba(255,255,255,0.02)] p-5">
-        <p className="text-sm font-semibold text-white">Run this pentest with more depth</p>
-        <p className="mt-0.5 text-xs text-[#666]">Run this pentest again in Strix Cloud.</p>
-        <div className="mt-3 flex flex-wrap gap-2.5">
-          <ProInlineCta
-            label="Re-run in Strix Pro with more depth"
-            desc="More depth, validated findings, and autofix."
-            slug="live_scan"
-            surface="agents"
-            icon={Rocket}
-            primary
-          />
-          <ProInlineCta
-            label="Try Strix Enterprise"
-            desc="SSO, compliance-ready reports, VPC or self-hosted deployment."
-            slug="book_demo"
-            surface="agents"
-            icon={Building2}
-            href={DEMO_URL}
-          />
-        </div>
-      </div>
 
       <AgentDetailModal
         open={selectedAgent !== null}

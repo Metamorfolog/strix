@@ -124,6 +124,15 @@ function runQuery(runName?: string | null): string {
   return runName ? `?run=${encodeURIComponent(runName)}` : "";
 }
 
+/**
+ * URL of the locally-rendered, unencrypted PDF report for a run. The session
+ * cookie rides along with the plain navigation, so a direct `<a href>` download
+ * is authorized without any extra token handling.
+ */
+export function reportPdfUrl(runName?: string | null): string {
+  return "./api/report.pdf" + runQuery(runName);
+}
+
 export async function fetchRunSummary(runName?: string | null): Promise<{
   summary: ParsedRunSummary;
   raw: Record<string, unknown>;
