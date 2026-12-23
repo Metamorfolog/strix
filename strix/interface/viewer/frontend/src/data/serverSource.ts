@@ -254,14 +254,75 @@ export async function fetchRuns(): Promise<RunsPayload> {
 
 export interface Capabilities {
   can_steer: boolean;
+  can_launch: boolean;
 }
 
 export type SteerResult = { ok: true } | { ok: false; error: string };
 
-/** GET /api/capabilities. can_steer is true only inside a live in-TUI scan. */
+/** GET /api/capabilities. can_steer is true only inside a live in-TUI scan;
+ *  can_launch is true when the viewer can spawn a fresh headless scan. */
 export async function fetchCapabilities(): Promise<Capabilities> {
   const obj = (await getJson("/api/capabilities")) as Partial<Capabilities>;
-  return { can_steer: obj?.can_steer === true };
+  return { can_steer: obj?.can_steer === true, can_launch: obj?.can_launch === true };
+}
+
+// ---------------------------------------------------------------------------
+// GUI scan launcher: model list + start/stop/status
+// ---------------------------------------------------------------------------
+
+/** GET /api/models — model ids advertised by the configured LLM gateway. */
+export async function fetchModels(): Promise<string[]> {
+  const obj = (await getJson("/api/models")) as { models?: unknown };
+  return Array.isArray(obj?.models) ? (obj.models as string[]).filter((m) => typeof m === "string") : [];
+}
+
+export interface ScanStatus {
+  running: boolean;
+  run_name: string | null;
+  target: string | null;
+  model: string | null;
+  started_at: number | null;
+  exit_code: number | null;
+}
+
+function toScanStatus(data: Record<string, unknown>): ScanStatus {
+  return {
+    running: data.running === true,
+    run_name: typeof data.run_name === "string" ? data.run_name : null,
+    target: typeof data.target === "string" ? data.target : null,
+    model: typeof data.model === "string" ? data.model : null,
+    started_at: typeof data.started_at === "number" ? data.started_at : null,
+    exit_code: typeof data.exit_code === "number" ? data.exit_code : null,
+  };
+}
+
+/** GET /api/scan/status — current GUI-launched scan state. */
+export async function fetchScanStatus(): Promise<ScanStatus> {
+  const obj = (await getJson("/api/scan/status")) as Record<string, unknown>;
+  return toScanStatus(obj);
+}
+
+export type StartScanResult =
+  | { ok: true; status: ScanStatus }
+  | { ok: false; error: string };
+
+/** POST /api/scan/start — launch a headless scan with the chosen model. */
+export async function startScan(params: {
+  target: string;
+  model: string;
+  instruction?: string;
+  scan_mode?: string;
+}): Promise<StartScanResult> {
+  const { ok, data } = await postJson("/api/scan/start", params);
+  if (ok) return { ok: true, status: toScanStatus(data) };
+  return { ok: false, error: String(data.error ?? "launch_failed") };
+}
+
+/** POST /api/scan/stop — terminate the running GUI-launched scan. */
+export async function stopScan(): Promise<ScanStatus> {
+  const { ok, data } = await postJson("/api/scan/stop", {});
+  void ok;
+  return toScanStatus(data);
 }
 
 /** POST /api/agents/steer. Sends a steering instruction to a running agent. */

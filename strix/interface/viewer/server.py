@@ -17,8 +17,15 @@ from __future__ import annotations
 import json
 import logging
 import mimetypes
+import os
 import secrets
+import shutil
+import subprocess
+import sys
 import threading
+import time
+import urllib.error
+import urllib.request
 import webbrowser
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -112,6 +119,144 @@ def resolve_run_dir(base_dir: Path, run_param: str | None, default_run_dir: Path
 # otherwise share one cookie slot and clobber each other's session.
 SESSION_COOKIE_PREFIX = "strix_viewer_session"
 
+# Scan modes the GUI launcher may request, mirroring --scan-mode choices.
+_SCAN_MODES = ("quick", "standard", "deep")
+# Cap on how long a cached /v1/models response is reused (seconds).
+_MODELS_CACHE_TTL = 300.0
+
+
+def _strix_launch_argv() -> list[str]:
+    """Argv prefix that starts a fresh strix scan, preferring the installed
+    console script and falling back to ``python -m`` against this same source."""
+    exe = shutil.which("strix")
+    if exe:
+        return [exe]
+    return [sys.executable, "-m", "strix.interface.main"]
+
+
+def fetch_gateway_models() -> list[str]:
+    """Model ids advertised by the configured LLM gateway (``LLM_API_BASE``).
+
+    Falls back to just the configured default model when the gateway can't be
+    reached or exposes no key, so the GUI dropdown always has at least the model
+    scans would actually use. Uses the stdlib only (no new dependency).
+    """
+    default = os.environ.get("STRIX_LLM", "")
+    # STRIX_LLM is stored provider-prefixed (e.g. "openai/glm-5.3-flash"); the
+    # gateway lists bare ids, so strip a leading "openai/" for matching/display.
+    default_bare = default.split("/", 1)[1] if default.startswith("openai/") else default
+
+    base = os.environ.get("LLM_API_BASE", "").rstrip("/")
+    key = os.environ.get("LLM_API_KEY", "")
+    models: list[str] = []
+    if base and key:
+        req = urllib.request.Request(  # noqa: S310 - fixed https gateway from config
+            f"{base}/models",
+            headers={"Authorization": f"Bearer {key}"},
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=6) as resp:  # noqa: S310
+                payload = json.loads(resp.read().decode("utf-8"))
+            for item in payload.get("data", []):
+                mid = item.get("id")
+                if isinstance(mid, str) and mid:
+                    models.append(mid)
+        except (urllib.error.URLError, TimeoutError, ValueError, OSError) as exc:
+            logger.warning("viewer could not list gateway models: %s", exc)
+
+    if default_bare and default_bare not in models:
+        models.insert(0, default_bare)
+    return models
+
+
+class _ScanManager:
+    """Owns at most one GUI-launched scan subprocess for this viewer process.
+
+    The viewer is normally a watcher; this lets the local operator start and
+    stop a headless scan from the browser. Only one scan runs at a time. The new
+    run's name is discovered by diffing the runs directory after launch (strix
+    generates the name itself; there is no CLI flag to set it)."""
+
+    def __init__(self, base_dir: Path) -> None:
+        self.base_dir = base_dir
+        self._lock = threading.Lock()
+        self._proc: subprocess.Popen[bytes] | None = None
+        self._run_name: str | None = None
+        self._target: str | None = None
+        self._model: str | None = None
+        self._started_at: float | None = None
+        self._log_path: Path | None = None
+        self._known_before: set[str] = set()
+
+    def _run_names(self) -> set[str]:
+        return {d.name for d in _iter_run_dirs(self.base_dir)}
+
+    def status(self) -> dict[str, Any]:
+        with self._lock:
+            running = self._proc is not None and self._proc.poll() is None
+            exit_code = None
+            if self._proc is not None and not running:
+                exit_code = self._proc.returncode
+            # Resolve the run name lazily once the new run dir materializes.
+            if self._run_name is None and self._started_at is not None:
+                new = self._run_names() - self._known_before
+                if new:
+                    self._run_name = sorted(new)[0]
+            return {
+                "running": running,
+                "run_name": self._run_name,
+                "target": self._target,
+                "model": self._model,
+                "started_at": self._started_at,
+                "exit_code": exit_code,
+            }
+
+    def start(self, target: str, model: str, instruction: str | None, scan_mode: str) -> dict[str, Any]:
+        with self._lock:
+            if self._proc is not None and self._proc.poll() is None:
+                raise RuntimeError("a scan is already running")
+            if scan_mode not in _SCAN_MODES:
+                scan_mode = "quick"
+            env = dict(os.environ)
+            # The GUI's model choice overrides the configured default for this
+            # scan only. Stored provider-prefixed, as litellm expects.
+            env["STRIX_LLM"] = model if "/" in model else f"openai/{model}"
+            env["STRIX_TELEMETRY"] = "0"
+            argv = [*_strix_launch_argv(), "-n", "-m", scan_mode, "-t", target]
+            if instruction:
+                argv += ["--instruction", instruction]
+            self._known_before = self._run_names()
+            self._log_path = self.base_dir.parent / f".viewer-scan-{int(time.time())}.log"
+            log_fh = self._log_path.open("wb")
+            # shell=False + list argv: target/instruction are never shell-parsed.
+            self._proc = subprocess.Popen(  # noqa: S603
+                argv,
+                cwd=str(self.base_dir.parent),
+                env=env,
+                stdout=log_fh,
+                stderr=subprocess.STDOUT,
+                stdin=subprocess.DEVNULL,
+            )
+            self._run_name = None
+            self._target = target
+            self._model = model
+            self._started_at = time.time()
+            logger.info("viewer launched scan: target=%s model=%s mode=%s", target, model, scan_mode)
+            return self.status()
+
+    def stop(self) -> dict[str, Any]:
+        with self._lock:
+            proc = self._proc
+            if proc is None or proc.poll() is not None:
+                return self.status()
+            proc.terminate()
+        try:
+            proc.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+        logger.info("viewer stopped scan: target=%s", self._target)
+        return self.status()
+
 
 class _ViewerState:
     def __init__(
@@ -133,6 +278,11 @@ class _ViewerState:
         self.steer_handler = steer_handler
         self.approval_state = approval_state
         self.approval_decide = approval_decide
+        # GUI-driven scan launcher (model dropdown + start/stop) and a short
+        # cache of the gateway's model list.
+        self.scan = _ScanManager(self.base_dir)
+        self._models_cache: tuple[float, list[str]] | None = None
+        self._models_lock = threading.Lock()
         # Unguessable per-process capability. It is minted here, printed/opened
         # for the operator who started the server (see ``authorized_url``), and
         # exchanged for a session cookie only when presented on the initial page
@@ -145,6 +295,16 @@ class _ViewerState:
         # Finalized in ``serve()`` once the port is known (the server binds
         # after this state is constructed); see SESSION_COOKIE_PREFIX.
         self.cookie_name = SESSION_COOKIE_PREFIX
+
+    def models(self) -> list[str]:
+        with self._models_lock:
+            now = time.time()
+            if self._models_cache and now - self._models_cache[0] < _MODELS_CACHE_TTL:
+                return self._models_cache[1]
+        fetched = fetch_gateway_models()
+        with self._models_lock:
+            self._models_cache = (time.time(), fetched)
+        return fetched
 
 
 def _make_handler(state: _ViewerState) -> type[BaseHTTPRequestHandler]:
@@ -196,6 +356,10 @@ def _make_handler(state: _ViewerState) -> type[BaseHTTPRequestHandler]:
                     self._handle_steer()
                 elif path == "/api/approvals/decide":
                     self._handle_approval_decision()
+                elif path == "/api/scan/start":
+                    self._handle_scan_start()
+                elif path == "/api/scan/stop":
+                    self._handle_scan_stop()
                 else:
                     self._send_json(HTTPStatus.NOT_FOUND, {"error": "unknown endpoint"})
             except BrokenPipeError:
@@ -260,9 +424,13 @@ def _make_handler(state: _ViewerState) -> type[BaseHTTPRequestHandler]:
                 self._send_json(HTTPStatus.OK, payload)
                 return
             if path == "/api/capabilities":
-                # Steering is only possible when the viewer shares a live scan's
-                # coordinator + event loop (the TUI launcher wires a handler).
-                self._send_json(HTTPStatus.OK, {"can_steer": state.steer_handler is not None})
+                # Steering needs the in-process coordinator (TUI launcher only).
+                # Launching a fresh scan is always available in this local fork:
+                # the viewer spawns a headless ``strix`` subprocess.
+                self._send_json(
+                    HTTPStatus.OK,
+                    {"can_steer": state.steer_handler is not None, "can_launch": True},
+                )
                 return
             if path == "/api/auth/status":
                 self._handle_auth_status()
@@ -273,6 +441,13 @@ def _make_handler(state: _ViewerState) -> type[BaseHTTPRequestHandler]:
             # reachability of an exposed --host port must not grant data access.
             if not self._has_session():
                 self._send_json(HTTPStatus.FORBIDDEN, {"error": "forbidden"})
+                return
+
+            if path == "/api/models":
+                self._send_json(HTTPStatus.OK, {"models": state.models()})
+                return
+            if path == "/api/scan/status":
+                self._send_json(HTTPStatus.OK, state.scan.status())
                 return
 
             run_values = query.get("run")
@@ -508,6 +683,57 @@ def _make_handler(state: _ViewerState) -> type[BaseHTTPRequestHandler]:
                 self._send_json(HTTPStatus.OK, {"ok": True})
             else:
                 self._send_json(HTTPStatus.OK, {"ok": False, "error": "not_delivered"})
+
+        _SCAN_TARGET_MAX = 2048
+        _SCAN_INSTRUCTION_MAX = 8192
+
+        def _handle_scan_start(self) -> None:
+            if not self._has_session():
+                self._send_json(HTTPStatus.FORBIDDEN, {"error": "forbidden"})
+                return
+            body = self._read_body()
+            target = body.get("target")
+            model = body.get("model")
+            instruction = body.get("instruction")
+            scan_mode = body.get("scan_mode") or "quick"
+            if (
+                not isinstance(target, str)
+                or not target.strip()
+                or len(target) > self._SCAN_TARGET_MAX
+            ):
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": "invalid_target"})
+                return
+            if not isinstance(model, str) or not model.strip():
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": "invalid_model"})
+                return
+            if instruction is not None and (
+                not isinstance(instruction, str) or len(instruction) > self._SCAN_INSTRUCTION_MAX
+            ):
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": "invalid_instruction"})
+                return
+            if not isinstance(scan_mode, str):
+                scan_mode = "quick"
+            try:
+                status = state.scan.start(
+                    target.strip(),
+                    model.strip(),
+                    instruction.strip() if isinstance(instruction, str) and instruction.strip() else None,
+                    scan_mode,
+                )
+            except RuntimeError as exc:
+                self._send_json(HTTPStatus.CONFLICT, {"error": str(exc)})
+                return
+            except OSError as exc:
+                logger.exception("viewer failed to launch scan")
+                self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": f"launch_failed: {exc}"})
+                return
+            self._send_json(HTTPStatus.OK, status)
+
+        def _handle_scan_stop(self) -> None:
+            if not self._has_session():
+                self._send_json(HTTPStatus.FORBIDDEN, {"error": "forbidden"})
+                return
+            self._send_json(HTTPStatus.OK, state.scan.stop())
 
         def _send_relay_error(self, exc: auth.RelayError) -> None:
             status_by_code = {

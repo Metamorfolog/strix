@@ -35,6 +35,7 @@ import { runTitle } from "@/lib/target-utils";
 import Sidebar from "@/components/Sidebar";
 import PastRunsView from "@/components/PastRunsView";
 import { RunDetails } from "@/components/RunDetails";
+import { NewScanLauncher } from "@/components/live/NewScanLauncher";
 
 export type View = "overview" | "issues" | "agents" | "history";
 
@@ -48,9 +49,10 @@ export default function App() {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [view, setView] = useState<View>("overview");
   const [runs, setRuns] = useState<RunsPayload | null>(null);
-  // Whether this viewer can steer / launch scans (true only when the viewer
-  // runs with a control channel to a coordinator).
+  // Whether this viewer can steer a live scan (in-TUI only) and whether it can
+  // launch a fresh headless scan (always, in this local fork).
   const [canSteer, setCanSteer] = useState(false);
+  const [canLaunch, setCanLaunch] = useState(false);
 
   const refreshRuns = useCallback(async () => {
     try {
@@ -64,9 +66,12 @@ export default function App() {
     void refreshRuns();
     // Capabilities never change over a session, so fetch once on mount.
     fetchCapabilities()
-      .then((caps) => setCanSteer(caps.can_steer))
+      .then((caps) => {
+        setCanSteer(caps.can_steer);
+        setCanLaunch(caps.can_launch);
+      })
       .catch(() => {
-        /* absence of steering is the safe default */
+        /* absence of steering/launching is the safe default */
       });
   }, [refreshRuns]);
 
@@ -234,6 +239,7 @@ export default function App() {
                   onSelect={selectRun}
                 />
               )}
+              {canLaunch && <NewScanLauncher onLaunched={selectRun} />}
             </div>
           </div>
         </div>
