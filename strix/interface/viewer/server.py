@@ -291,7 +291,7 @@ class _ViewerState:
         # enough to read run data, steer a live scan, trigger a report, or
         # browse history -- the token is never handed to a caller who merely
         # reaches ``/``.
-        self.session_token = secrets.token_urlsafe(32)
+        self.session_token = os.environ.get("STRIX_VIEWER_TOKEN") or secrets.token_urlsafe(32)
         # Finalized in ``serve()`` once the port is known (the server binds
         # after this state is constructed); see SESSION_COOKIE_PREFIX.
         self.cookie_name = SESSION_COOKIE_PREFIX
