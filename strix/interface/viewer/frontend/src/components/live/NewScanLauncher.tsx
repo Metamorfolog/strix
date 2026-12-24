@@ -132,10 +132,18 @@ export function NewScanLauncher({
       )}
 
       {open && !running && (
-        <div
-          className="absolute right-0 z-50 mt-2 w-96 rounded-xl p-4 shadow-2xl"
-          style={{ border: "1px solid #3a3a3a", background: "#0a0a0a" }}
-        >
+        <>
+          {/* Dim backdrop; tap to dismiss (mobile bottom-sheet affordance). */}
+          <div
+            className="fixed inset-0 z-40 bg-black/60 sm:hidden"
+            onClick={() => setOpen(false)}
+            aria-hidden="true"
+          />
+          <div
+            className="fixed inset-x-0 bottom-0 z-50 max-h-[85vh] overflow-y-auto rounded-t-2xl p-4 pb-[calc(1rem+env(safe-area-inset-bottom))] shadow-2xl sm:absolute sm:inset-x-auto sm:bottom-auto sm:right-0 sm:mt-2 sm:max-h-none sm:w-96 sm:rounded-xl sm:pb-4"
+            style={{ border: "1px solid #3a3a3a", background: "#0a0a0a" }}
+          >
+            <div className="mx-auto mb-3 h-1 w-10 rounded-full bg-[#333] sm:hidden" aria-hidden="true" />
           <p className="mb-3 text-[11px] font-semibold uppercase tracking-wide text-[#666]">
             Launch a new pentest
           </p>
@@ -209,7 +217,8 @@ export function NewScanLauncher({
               Start scan
             </button>
           </div>
-        </div>
+          </div>
+        </>
       )}
     </div>
   );

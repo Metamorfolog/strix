@@ -51,6 +51,11 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
+# Ensure the PWA manifest is served with a sensible content type (the stdlib
+# mimetypes table does not know ``.webmanifest`` on every platform).
+mimetypes.add_type("application/manifest+json", ".webmanifest")
+mimetypes.add_type("text/javascript", ".js")
+
 
 def bundle_dir() -> Path:
     """Directory holding the committed, prebuilt SPA (index.html + assets)."""
@@ -798,11 +803,18 @@ def _make_handler(state: _ViewerState) -> type[BaseHTTPRequestHandler]:
                 # capability. Issued only when the correct token is presented,
                 # so a caller who merely reaches ``/`` never obtains it.
                 # HttpOnly (JS never needs it; fetch sends it automatically) and
-                # SameSite=Strict (never sent from a cross-site context).
-                self.send_header(
-                    "Set-Cookie",
-                    f"{state.cookie_name}={state.session_token}; Path=/; HttpOnly; SameSite=Strict",
+                # SameSite=Strict (never sent from a cross-site context). A
+                # 30-day Max-Age makes it survive the browser (and PWA) closing,
+                # so an installed app re-opens without re-presenting the token.
+                # Secure is added when the request arrived over HTTPS (behind a
+                # TLS-terminating proxy, signalled by X-Forwarded-Proto).
+                cookie = (
+                    f"{state.cookie_name}={state.session_token}; Path=/; "
+                    "Max-Age=2592000; HttpOnly; SameSite=Strict"
                 )
+                if self.headers.get("X-Forwarded-Proto", "").lower() == "https":
+                    cookie += "; Secure"
+                self.send_header("Set-Cookie", cookie)
             self.end_headers()
             self.wfile.write(content)
 

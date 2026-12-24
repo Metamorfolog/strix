@@ -17,6 +17,33 @@ body {
   background: #000000;
   color: #ffffff;
   font-family: var(--font-geist-sans);
+  /* Keep stray wide children from producing a horizontal scrollbar on phones. */
+  overflow-x: hidden;
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+}
+
+/* Softer tap feedback on touch devices. */
+* {
+  -webkit-tap-highlight-color: rgba(255, 255, 255, 0.08);
+}
+
+/* iOS zooms the page in when a focused input's font is < 16px. Bump form
+   controls to 16px on phones to keep the layout steady on focus. */
+@media (max-width: 639px) {
+  input,
+  select,
+  textarea {
+    font-size: 16px;
+  }
+}
+
+/* Respect the home indicator / notch when installed as a standalone PWA. */
+.safe-top {
+  padding-top: env(safe-area-inset-top);
+}
+.safe-bottom {
+  padding-bottom: env(safe-area-inset-bottom);
 }
 
 /* Thin sidebar scrollbar */

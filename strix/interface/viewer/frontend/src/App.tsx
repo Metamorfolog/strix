@@ -223,14 +223,14 @@ export default function App() {
 
       <div className="flex-1 min-w-0">
         {/* Top bar */}
-        <div className="border-b border-[#222]">
+        <div className="border-b border-[#222] safe-top">
           <div className="max-w-[88rem] mx-auto px-3 sm:px-6 py-4 flex items-center gap-1.5">
             <div className="flex items-center gap-1.5 opacity-90 lg:hidden">
               <img src="./logo.png" alt="Strix" className="w-10 h-8 object-cover" />
               <div className="text-base text-white font-medium tracking-tight">Strix</div>
             </div>
             {run && <LiveIndicator finished={run.finished} />}
-            <div className="ml-auto flex items-center gap-3">
+            <div className="ml-auto flex min-w-0 items-center gap-2 sm:gap-3">
               {runs && runs.runs.length > 0 && (
                 <RunSwitcher
                   runs={runs}
@@ -354,13 +354,13 @@ function RunSwitcher({
         className="flex items-center gap-2 rounded-lg border border-[#3a3a3a] bg-[rgba(255,255,255,0.05)] px-3 py-2 text-sm text-white transition-colors hover:border-[#555] hover:bg-[rgba(255,255,255,0.09)]"
       >
         <History className="h-4 w-4 flex-shrink-0 text-[#888]" aria-hidden="true" />
-        <span className="flex-shrink-0 text-[#888]">Pentest</span>
-        <span className="max-w-[260px] truncate font-medium">{current}</span>
+        <span className="hidden flex-shrink-0 text-[#888] sm:inline">Pentest</span>
+        <span className="max-w-[120px] truncate font-medium sm:max-w-[260px]">{current}</span>
         <ChevronDown className="h-4 w-4 flex-shrink-0 text-[#aaa]" aria-hidden="true" />
       </button>
       {open && (
         <div
-          className="absolute right-0 z-50 mt-2 max-h-96 w-96 overflow-y-auto rounded-xl py-1.5 shadow-2xl"
+          className="absolute right-0 z-50 mt-2 max-h-96 w-[calc(100vw-1.5rem)] overflow-y-auto rounded-xl py-1.5 shadow-2xl sm:w-96"
           style={{ border: "1px solid #3a3a3a", background: "#0a0a0a" }}
         >
           <div className="border-b border-[#222] px-3 py-2 text-[11px] font-semibold uppercase tracking-wide text-[#666]">
